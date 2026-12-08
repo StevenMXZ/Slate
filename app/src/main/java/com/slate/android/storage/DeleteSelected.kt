@@ -11,8 +11,14 @@ import java.nio.file.attribute.BasicFileAttributes
 import java.io.IOException
 
 internal fun protectedAppPath(path:Path):Boolean {
-    val names=path.map{it.toString()}
-    return names.zipWithNext().any{(first,second)->first=="Android" && second in listOf("data","obb")}
+    val count=path.nameCount
+    for(i in 0 until count-1){
+        if(path.getName(i).toString()=="Android"){
+            val next=path.getName(i+1).toString()
+            if(next=="data"||next=="obb")return true
+        }
+    }
+    return false
 }
 
 // Never follow symbolic links, delete volume roots, or enter restricted app directories.

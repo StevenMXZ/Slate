@@ -141,7 +141,8 @@ internal fun FileManagerScreen(granted:Boolean,volumes:List<Volume>,request:()->
     val useTopNavigationValue=useTopNavigation()
     val drawer=key(useTopNavigationValue){rememberDrawerState(DrawerValue.Closed)}
     var landscapeDrawer by remember(useTopNavigationValue){mutableStateOf(false)}
-    var overviewPage by rememberSaveable{mutableStateOf("")}
+    var overviewPage by rememberSaveable{mutableStateOf(prefs.getString("overview_page","")?:"")}
+    LaunchedEffect(overviewPage){prefs.edit().putString("overview_page",overviewPage).apply()}
     var overviewEpoch by rememberSaveable{mutableIntStateOf(0)}
     var history by remember{mutableStateOf(readBrowserHistory(prefs))}
     var sources by remember{mutableStateOf(prefs.getStringSet("saf_sources",emptySet()).orEmpty().toSet())}
@@ -327,7 +328,7 @@ internal fun FileManagerScreen(granted:Boolean,volumes:List<Volume>,request:()->
     }
     val browserContent:@Composable ()->Unit={
     if(showHome){
-        overviewState.SaveableStateProvider(overviewEpoch){FilesOverview(granted,availableVolumes,catalog,request,onRefresh={onChanged();revision++;catalogRevision++},onOpenFolder={volume,folder->openFolder(volume,folder)},onChanged={revision++;catalogRevision++;onChanged()},initialPage=overviewPage,onMenu={if(!expanded)openDrawer()},bookmarks=bookmarks.toList().sorted(),onOpenBookmark={key->val(volume,dir)=tabFiles(key);openFolder(volume,dir)},sources=sources.toList().sorted(),onSource={safSource=it},onAddSource={addSourceDialog=true})}
+        overviewState.SaveableStateProvider(overviewEpoch){FilesOverview(granted,availableVolumes,catalog,request,onRefresh={onChanged();revision++;catalogRevision++},onOpenFolder={volume,folder->openFolder(volume,folder)},onChanged={revision++;catalogRevision++;onChanged()},initialPage=overviewPage,onPageChanged={overviewPage=it},onMenu={if(!expanded)openDrawer()},bookmarks=bookmarks.toList().sorted(),onOpenBookmark={key->val(volume,dir)=tabFiles(key);openFolder(volume,dir)},sources=sources.toList().sorted(),onSource={safSource=it},onAddSource={addSourceDialog=true})}
     }else Column(Modifier.fillMaxSize()){
         val rootLabel=tr(availableVolumes.firstOrNull{it.root.path==rootPath}?.label?:"Internal storage")
         val title=if(folder==root)rootLabel else folder.name

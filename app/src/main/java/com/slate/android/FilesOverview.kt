@@ -38,11 +38,10 @@ internal suspend fun buildFileCatalog(volumes:List<Volume>,index:IndexedScan?):F
     val ctx=currentCoroutineContext()
     val output=ArrayList<CatalogFile>()
     var incomplete=false
-    fun allowed(root:File,file:File)=!protectedAppPath(file.toPath()) &&
-        !(file.parentFile==File(root,"Android") && file.name in setOf("data","obb"))
     for(volume in volumes.distinctBy{it.root.path}){
         ctx.ensureActive()
         val root=volume.root
+        if(protectedAppPath(root.toPath()))continue
         val indexed=index?.takeIf{it.root.directory==root && !it.root.rootUnreadable}
         if(indexed!=null){
             val pending=ArrayDeque<Iterator<Entry>>()
@@ -54,7 +53,7 @@ internal suspend fun buildFileCatalog(volumes:List<Volume>,index:IndexedScan?):F
                 val iter=pending.last()
                 if(!iter.hasNext()){pending.removeLast();continue}
                 val e=iter.next()
-                if(!allowed(root,e.file))continue
+                if(protectedAppPath(e.file.toPath()))continue
                 if(e.skipped>0L){complete=false;break}
                 if(e.directory){
                     val children=indexed.folders[e.file]
@@ -65,24 +64,67 @@ internal suspend fun buildFileCatalog(volumes:List<Volume>,index:IndexedScan?):F
             if(complete)continue
             output.subList(start,output.size).clear()
         }
-        val pending=ArrayDeque<File>()
-        pending.add(root)
-        while(pending.isNotEmpty()){
-            ctx.ensureActive()
-            val folder=pending.removeLast()
-            val native=com.slate.android.storage.NativeDirectory.list(folder)
-            if(native!=null){for(row in native){ctx.ensureActive();if(!allowed(root,row.file))continue;if(row.isDirectory)pending.add(row.file)else if(row.isRegularFile)output.add(CatalogFile(root,Entry(row.file,false,row.size,1,0,row.modified)))else if(row.kind==0)incomplete=true};continue}
-            val children=runCatching{folder.listFiles()}.getOrNull()
-            if(children==null){incomplete=true;continue}
-            for(file in children){
-                ctx.ensureActive()
-                if(!allowed(root,file))continue
-                val attrs=runCatching{Files.readAttributes(file.toPath(),BasicFileAttributes::class.java,NOFOLLOW_LINKS)}.getOrNull()
-                if(attrs==null){incomplete=true;continue}
-                if(attrs.isDirectory)pending.add(file)
-                else if(attrs.isRegularFile)output.add(CatalogFile(root,Entry(file,false,attrs.size(),1,0,attrs.lastModifiedTime().toMillis())))
+        val queue=ArrayDeque<File>()
+        queue.add(root)
+        val active=java.util.concurrent.atomic.AtomicInteger(0)
+        val partial=java.util.concurrent.atomic.AtomicBoolean(false)
+        val workerOutputs=Array(4){ArrayList<CatalogFile>(256)}
+        coroutineScope{
+            for(workerIdx in 0 until 4){
+                launch(Dispatchers.IO){
+                    val local=workerOutputs[workerIdx]
+                    val subdirs=ArrayList<File>(16)
+                    while(true){
+                        ensureActive()
+                        var folder:File?=null
+                        var done=false
+                        synchronized(queue){
+                            if(queue.isNotEmpty()){
+                                folder=queue.removeLast()
+                                active.incrementAndGet()
+                            }else if(active.get()==0){
+                                done=true
+                            }
+                        }
+                        if(done)break
+                        val dir=folder
+                        if(dir==null){delay(1);continue}
+                        try{
+                            val isAndroidDir=dir.name=="Android"
+                            val native=com.slate.android.storage.NativeDirectory.list(dir)
+                            if(native!=null){
+                                for(row in native){
+                                    ensureActive()
+                                    if(isAndroidDir && (row.file.name=="data" || row.file.name=="obb"))continue
+                                    if(row.isDirectory)subdirs.add(row.file)
+                                    else if(row.isRegularFile)local.add(CatalogFile(root,Entry(row.file,false,row.size,1,0,row.modified)))
+                                    else if(row.kind==0)partial.set(true)
+                                }
+                            }else{
+                                val children=runCatching{dir.listFiles()}.getOrNull()
+                                if(children==null){partial.set(true)}
+                                else for(file in children){
+                                    ensureActive()
+                                    if(isAndroidDir && (file.name=="data" || file.name=="obb"))continue
+                                    val attrs=runCatching{Files.readAttributes(file.toPath(),BasicFileAttributes::class.java,NOFOLLOW_LINKS)}.getOrNull()
+                                    if(attrs==null){partial.set(true);continue}
+                                    if(attrs.isDirectory)subdirs.add(file)
+                                    else if(attrs.isRegularFile)local.add(CatalogFile(root,Entry(file,false,attrs.size(),1,0,attrs.lastModifiedTime().toMillis())))
+                                }
+                            }
+                            if(subdirs.isNotEmpty()){
+                                synchronized(queue){for(sub in subdirs)queue.add(sub)}
+                                subdirs.clear()
+                            }
+                        }finally{
+                            active.decrementAndGet()
+                        }
+                    }
+                }
             }
         }
+        if(partial.get())incomplete=true
+        for(local in workerOutputs)output.addAll(local)
     }
     return FileCatalog(output,incomplete)
 }
@@ -105,11 +147,12 @@ private data class CatalogSummary(
 )
 
 @Composable
-internal fun FilesOverview(granted:Boolean,volumes:List<Volume>,catalog:FileCatalog?,request:()->Unit,onRefresh:()->Unit,onOpenFolder:(File,File)->Unit,onChanged:()->Unit,initialPage:String="",onMenu:()->Unit={},bookmarks:List<String> = emptyList(),onOpenBookmark:(String)->Unit={},sources:List<String> = emptyList(),onSource:(String)->Unit={},onAddSource:()->Unit={}){
+internal fun FilesOverview(granted:Boolean,volumes:List<Volume>,catalog:FileCatalog?,request:()->Unit,onRefresh:()->Unit,onOpenFolder:(File,File)->Unit,onChanged:()->Unit,initialPage:String="",onPageChanged:(String)->Unit={},onMenu:()->Unit={},bookmarks:List<String> = emptyList(),onOpenBookmark:(String)->Unit={},sources:List<String> = emptyList(),onSource:(String)->Unit={},onAddSource:()->Unit={}){
     val context=LocalContext.current
     val compact=useTopNavigation()
     val scope=rememberCoroutineScope()
     var page by rememberSaveable{mutableStateOf(initialPage)}
+    LaunchedEffect(page){onPageChanged(page)}
     if(page=="installed_apps"){InstalledAppsBrowser(onBack={page=""});return}
     var query by rememberSaveable{mutableStateOf("")}
     var sort by rememberSaveable{mutableIntStateOf(0)}

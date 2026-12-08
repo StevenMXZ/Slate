@@ -144,26 +144,27 @@ class MainActivity : AppCompatActivity() {
 private fun Slate(granted: Boolean, volumes: List<Volume>, request: () -> Unit, onSettings: () -> Unit, history: StorageHistory, model: StorageModel = viewModel(),dashboard:DashboardPreferences,rootAuthorized:Boolean,onRootRevoked:()->Unit) {
     val context = LocalContext.current
     val primary = remember { Environment.getExternalStorageDirectory() }
-    var selectedPath by rememberSaveable { mutableStateOf(primary.absolutePath) }
+    val navPrefs = remember { context.getSharedPreferences("slate_navigation", android.content.Context.MODE_PRIVATE) }
+    var selectedPath by rememberSaveable { mutableStateOf(navPrefs.getString("selected_path", primary.absolutePath) ?: primary.absolutePath) }
     val root = remember(selectedPath) { File(selectedPath) }
     val selectedVolume = volumes.firstOrNull { it.root.absolutePath == selectedPath }
     val state by model.state.collectAsState()
-    var destination by rememberSaveable { mutableIntStateOf(0) }
+    var destination by rememberSaveable { mutableIntStateOf(navPrefs.getInt("destination", 0).coerceIn(0, 3)) }
     var galleryFolder by rememberSaveable{mutableStateOf<String?>(null)}
     val toolState=rememberSaveableStateHolder()
-    var analyzer by rememberSaveable { mutableStateOf(false) }
-    var device by rememberSaveable { mutableStateOf(false) }
-    var showHistory by rememberSaveable{mutableStateOf(false)}
-    var cleanup by rememberSaveable{mutableStateOf(false)}
-    var apps by rememberSaveable { mutableStateOf(false) }
+    var analyzer by rememberSaveable { mutableStateOf(navPrefs.getBoolean("analyzer", false)) }
+    var device by rememberSaveable { mutableStateOf(navPrefs.getBoolean("device", false)) }
+    var showHistory by rememberSaveable{mutableStateOf(navPrefs.getBoolean("show_history", false))}
+    var cleanup by rememberSaveable{mutableStateOf(navPrefs.getBoolean("cleanup", false))}
+    var apps by rememberSaveable { mutableStateOf(navPrefs.getBoolean("apps", false)) }
     var returnToApps by rememberSaveable{mutableStateOf(false)}
-    var appCacheSort by rememberSaveable{mutableStateOf(false)}
+    var appCacheSort by rememberSaveable{mutableStateOf(navPrefs.getBoolean("app_cache_sort", false))}
     val appsState=rememberSaveableStateHolder()
-    var personalOnly by rememberSaveable{mutableStateOf(false)}
-    var devicePage by rememberSaveable { mutableIntStateOf(0) }
+    var personalOnly by rememberSaveable{mutableStateOf(navPrefs.getBoolean("personal_only", false))}
+    var devicePage by rememberSaveable { mutableIntStateOf(navPrefs.getInt("device_page", 0)) }
     val homeScroll=rememberLazyGridState()
     var about by rememberSaveable { mutableStateOf(false) }
-    var showVolumes by rememberSaveable { mutableStateOf(false) }
+    var showVolumes by rememberSaveable { mutableStateOf(navPrefs.getBoolean("show_volumes", false)) }
     var rootData by rememberSaveable { mutableStateOf(false) }
     var sortMode by rememberSaveable { mutableStateOf(0) }
     var sortMenu by remember { mutableStateOf(false) }
@@ -217,7 +218,9 @@ private fun Slate(granted: Boolean, volumes: List<Volume>, request: () -> Unit, 
     // Reconciliation is idle work: do not start it behind an actively opened tool.
     LaunchedEffect(model,granted,dashboardActive,analyzer){
         if(granted&&dashboardActive){
-            kotlinx.coroutines.delay(4500)
+            kotlinx.coroutines.delay(500)
+            model.prewarmFileCatalog(volumes.ifEmpty{listOf(Volume(primary,"Internal storage"))})
+            kotlinx.coroutines.delay(4000)
             model.checkSession()
         }else if(!granted||!analyzer){
             model.pauseSessionCheck()
@@ -225,7 +228,23 @@ private fun Slate(granted: Boolean, volumes: List<Volume>, request: () -> Unit, 
     }
     DisposableEffect(model){onDispose{model.pauseSessionCheck()}}
     val deviceStatus=rememberDeviceStatus(active=device||(mainDestination&&destination==0),detailed=device)
-    var fileBrowserLocation by rememberSaveable{mutableStateOf<String?>(null)}
+    var fileBrowserLocation by rememberSaveable{mutableStateOf(navPrefs.getString("file_browser_location",null)?.takeIf{it.contains('\n')})}
+    LaunchedEffect(destination,fileBrowserLocation,selectedPath,analyzer,device,devicePage,showHistory,cleanup,apps,appCacheSort,personalOnly,showVolumes,rootData){
+        navPrefs.edit()
+            .putInt("destination",destination)
+            .putString("file_browser_location",fileBrowserLocation)
+            .putString("selected_path",selectedPath)
+            .putBoolean("analyzer",analyzer)
+            .putBoolean("device",device)
+            .putInt("device_page",devicePage)
+            .putBoolean("show_history",showHistory)
+            .putBoolean("cleanup",cleanup)
+            .putBoolean("apps",apps)
+            .putBoolean("app_cache_sort",appCacheSort)
+            .putBoolean("personal_only",personalOnly)
+            .putBoolean("show_volumes",showVolumes||rootData)
+            .apply()
+    }
     val fileBrowsing=fileBrowserLocation!=null
     var gallerySelecting by remember{mutableStateOf(false)}
     var fileNavigationBlocked by remember{mutableStateOf(false)}
