@@ -70,13 +70,25 @@ class StorageModel(app:Application) : AndroidViewModel(app) {
         }
         // Leaving the manager can cancel the read; only mark completed attempts.
         catalogDiskChecked=true
-        if(saved==null)return@withLock null
-        browserCatalog=saved;catalogRoots=volumes.map{it.root.path}.sorted()
-        if(ageMs<300000L&&catalogEpoch==0L){
-            catalogTime=android.os.SystemClock.elapsedRealtime()-ageMs
-            catalogVersion=catalogEpoch
+        if(saved!=null){
+            browserCatalog=saved;catalogRoots=volumes.map{it.root.path}.sorted()
+            if(ageMs<300000L&&catalogEpoch==0L){
+                catalogTime=android.os.SystemClock.elapsedRealtime()-ageMs
+                catalogVersion=catalogEpoch
+            }
+            return@withLock saved
         }
-        saved
+        val idx=(indexes[primary]?:savedIndex?:if(!diskChecked)withContext(Dispatchers.IO){store.load()}?.also{savedIndex=it;diskChecked=true}else null)
+            ?.takeIf{!privilegedIndex&&exclusions.absolute().isEmpty()}?:return@withLock null
+        val fromIndex=withContext(Dispatchers.IO){
+            com.slate.android.buildFileCatalog(volumes.filter{it.root==primary},idx)
+        }.takeIf{it.files.isNotEmpty()}?:return@withLock null
+        browserCatalog=fromIndex;catalogRoots=volumes.map{it.root.path}.sorted()
+        fromIndex
+    }
+    internal suspend fun prewarmFileCatalog(volumes:List<Volume>){
+        restoreFileCatalog(volumes)
+        fileCatalog(volumes)
     }
     internal fun invalidateFileCatalog(folder:File?=null){catalogEpoch++;if(folder==null||dirtyCatalogFolders.size>=128){fullCatalogRefresh=true;dirtyCatalogFolders.clear()}else if(!fullCatalogRefresh){dirtyCatalogFolders.add(folder)}}
     internal fun cachedFileCatalog(volumes:List<Volume>):com.slate.android.FileCatalog? =
